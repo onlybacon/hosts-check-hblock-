@@ -1,0 +1,5 @@
+## /etc/audit/rules.d/60-hosts.rules — log every write to /etc/hosts.
+## Key "hosts_watch": review with  sudo ausearch -k hosts_watch -i
+## If you use log-alert (https://github.com/onlybacon/log-watch), rename the key
+## to la_hosts to get an email for every change.
+-a always,exit -F arch=b64 -F path=/etc/hosts -F perm=wa -F euid=0 -k hosts_watch

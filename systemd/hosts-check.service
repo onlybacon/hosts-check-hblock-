@@ -1,0 +1,6 @@
+[Unit]
+Description=Verify /etc/hosts integrity
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hosts-check

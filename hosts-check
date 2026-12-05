@@ -1,0 +1,60 @@
+#!/bin/bash
+# hosts-check — verify /etc/hosts
+#   Only 0.0.0.0 (block) entries may change; anything else must match the baseline.
+#   Security-critical domains must never be blocked.
+#   hosts-check            run the check (exit 1 + alert on problems)
+#   hosts-check --accept   save the current non-block lines as the new baseline
+# License: GPL-3.0-or-later. https://github.com/onlybacon/hosts-check-hblock-
+# Settings: /etc/hosts-check.conf (optional, see the README)
+set -uo pipefail
+HOSTS=${HOSTS_FILE:-/etc/hosts}
+DIR=${HOSTS_CHECK_DIR:-/var/lib/hosts-check}
+BASE=$DIR/baseline
+# Desktop user to show a popup to when the check fails ("" = no popup; the
+# failure is still logged to the journal with priority "crit")
+NOTIFY_USER=""
+# Domain AND all its subdomains must never be blocked
+PROTECT="archlinux.org clamav.net rfxn.com cisa.gov"
+# Only these exact hosts must never be blocked (their sibling telemetry hosts may be)
+PROTECT_EXACT="github.com api.github.com codeload.github.com raw.githubusercontent.com objects.githubusercontent.com release-assets.githubusercontent.com"
+# Extra domains to protect, added to PROTECT (set in the conf file)
+PROTECT_EXTRA=""
+# shellcheck source=/dev/null
+[[ -r /etc/hosts-check.conf ]] && . /etc/hosts-check.conf
+PROTECT="$PROTECT $PROTECT_EXTRA"
+
+mkdir -p "$DIR"; chmod 700 "$DIR"
+nonblock() { awk '!/^[[:space:]]*(#|$)/ && $1!="0.0.0.0" {$1=$1; print}' "$HOSTS" | sort -u; }
+
+if [[ ${1:-} == --accept ]]; then
+    nonblock > "$BASE"; echo "Baseline saved:"; cat "$BASE"; exit 0
+fi
+[[ -s $BASE ]] || { echo "No baseline yet: run 'sudo hosts-check --accept'"; exit 1; }
+
+problems=""
+changed=$(diff "$BASE" <(nonblock) | grep '^[<>]')
+[[ -n $changed ]] && problems+="Non-block entries changed (possible redirect):"$'\n'"$changed"$'\n'
+
+mirrors=$(awk -F/ '/^Server/ {print $3}' /etc/pacman.d/mirrorlist 2>/dev/null)
+blocked=$(awk -v list="$PROTECT $mirrors" -v exact="$PROTECT_EXACT" '
+    BEGIN {
+        n = split(list, p, " ")
+        m = split(exact, e, " "); for (j = 1; j <= m; j++) want[e[j]] = 1
+    }
+    $1 == "0.0.0.0" {
+        if ($2 in want) { print $2; next }
+        for (i = 1; i <= n; i++)
+            if ($2 == p[i] || (length($2) > length(p[i]) && substr($2, length($2) - length(p[i])) == "." p[i])) { print $2; break }
+    }' "$HOSTS" | sort -u)
+[[ -n $blocked ]] && problems+="Security-related domains are blocked:"$'\n'"$blocked"$'\n'
+
+if [[ -n $problems ]]; then
+    logger -p auth.crit -t hosts-check -- "$(printf '%s' "$problems" | head -c 900)"
+    if [[ -n $NOTIFY_USER ]]; then
+        systemd-run --machine="$NOTIFY_USER@.host" --user --quiet --collect \
+            notify-send -a hosts-check -u critical "/etc/hosts check FAILED" \
+            "$(printf '%s' "$problems" | head -n 8)" >/dev/null 2>&1
+    fi
+    printf '%s' "$problems"; exit 1
+fi
+echo "hosts-check: OK"
